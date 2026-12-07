@@ -1256,9 +1256,10 @@ static int gip_handle_pkt_extended(struct gip_client *client, void *data,
 {
 	struct gip_pkt_serial_number *pkt = data;
 
-	if (len > sizeof(*pkt) || len < GIP_PKT_MIN_SERIAL_LENGTH + 2)
+	if (len < offsetof(struct gip_pkt_serial_number, serial))
 		return -EINVAL;
 
+	/* other extended commands can be shorter than a serial number */
 	if (pkt->command != GIP_EXT_GET_SERIAL_NUMBER) {
 		gip_dbg(client, "%s: extended command not Get Serial Number\n",
 			__func__);
@@ -1268,8 +1269,11 @@ static int gip_handle_pkt_extended(struct gip_client *client, void *data,
 	if (pkt->status != GIP_EXT_STATUS_OK) {
 		gip_dbg(client, "%s: extended command status not OK\n",
 			__func__);
-		return 1;
+		return 0;
 	}
+
+	if (len > sizeof(*pkt) || len < GIP_PKT_MIN_SERIAL_LENGTH + 2)
+		return -EINVAL;
 
 	/*
 	 * Not under drv_lock: the serial number isn't passed to the driver,
