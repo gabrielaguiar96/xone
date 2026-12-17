@@ -1594,13 +1594,28 @@ static void xone_dongle_fw_load(struct work_struct *work)
 		err = xone_mt76_load_firmware(mt, fw);
 		if (!err)
 			break;
+
+		/*
+		 * Disconnect, suspend and reset stop the load and then wait
+		 * for this work to finish: don't retry once it is stopped.
+		 * Check both before and after the sleep.
+		 */
+		if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING)
+			break;
+
 		ssleep(1);
+
+		if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING)
+			break;
 	}
 	release_firmware(fw);
 	if (err) {
-		dongle->fw_state = XONE_DONGLE_FW_STATE_ERROR;
-		dev_err(mt->dev, "%s: load firmware failed: %d\n",
-			__func__, err);
+		/* as above, keep STOP_LOADING so that resume can retry */
+		if (cmpxchg(&dongle->fw_state, XONE_DONGLE_FW_STATE_PENDING,
+			    XONE_DONGLE_FW_STATE_ERROR) ==
+		    XONE_DONGLE_FW_STATE_PENDING)
+			dev_err(mt->dev, "%s: load firmware failed: %d\n",
+				__func__, err);
 		return;
 	}
 
@@ -1866,10 +1881,11 @@ static int xone_dongle_suspend(struct usb_interface *intf, pm_message_t message)
 
 	/*
 	 * Don't let a firmware load run on while the device is suspended.
-	 * Stop it if it is still requesting the firmware file: nothing has
-	 * touched the chip then, and resume starts it over. Past that point
-	 * it can't be stopped, so wait for it to finish (it still enables
-	 * pairing after setting READY) and suspend the radio as usual.
+	 * Stop it if it is still requesting the firmware file, or before it
+	 * retries a failed attempt to load it into the chip: resume starts
+	 * it over. An attempt in progress can't be stopped, so wait for the
+	 * work to finish (after a successful attempt it goes on to bring up
+	 * the radio and enable pairing) and suspend the radio as usual.
 	 */
 	cmpxchg(&dongle->fw_state, XONE_DONGLE_FW_STATE_PENDING,
 		XONE_DONGLE_FW_STATE_STOP_LOADING);
@@ -1902,7 +1918,7 @@ static int xone_dongle_resume(struct usb_interface *intf)
 	struct urb *urb;
 	int err;
 
-	/* suspend stopped the firmware load before it touched the chip */
+	/* suspend stopped the firmware load: start it over */
 	if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING) {
 		pr_debug("%s: Restarting firmware load", __func__);
 		dongle->fw_state = XONE_DONGLE_FW_STATE_PENDING;
