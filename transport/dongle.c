@@ -292,36 +292,8 @@ static struct gip_adapter_ops xone_dongle_adapter_ops = {
 	.set_encryption_key = xone_dongle_set_encryption_key,
 };
 
-/*
- * The pairing scan leaves the radio on whatever channel it reached when
- * pairing times out. If no controller connected, go back to the channel
- * picked when the radio started instead of staying there: it may be a busy
- * one, and controllers connect to it later.
- */
-static void xone_dongle_return_home(struct xone_dongle *dongle)
-{
-	struct xone_mt76_channel *home = dongle->mt.home_channel;
-	int err;
-
-	if (!home || dongle->mt.channel == home ||
-	    atomic_read(&dongle->client_count))
-		return;
-
-	err = xone_mt76_switch_channel(&dongle->mt, home);
-	if (err) {
-		dev_dbg(dongle->mt.dev, "%s: switch failed: %d\n",
-			__func__, err);
-		return;
-	}
-
-	dev_dbg(dongle->mt.dev, "%s: channel switch %u -> %u\n", __func__,
-		dongle->mt.channel ? dongle->mt.channel->index : 0,
-		home->index);
-	dongle->mt.channel = home;
-}
-
 static int xone_dongle_pairing_handler(struct xone_dongle *dongle, bool enable,
-				       u8 timeout_secs, bool timed_out)
+				       u8 timeout_secs)
 {
 	enum xone_mt76_led_mode led;
 	int err = 0;
@@ -342,9 +314,6 @@ static int xone_dongle_pairing_handler(struct xone_dongle *dongle, bool enable,
 	/* pairing is already enabled/disabled */
 	if (dongle->pairing == enable)
 		goto err_put;
-
-	if (!enable && timed_out)
-		xone_dongle_return_home(dongle);
 
 	err = xone_mt76_set_pairing(&dongle->mt, enable);
 	if (err)
@@ -391,7 +360,7 @@ err_put:
 static int xone_dongle_toggle_pairing(struct xone_dongle *dongle, bool enable)
 {
 	return xone_dongle_pairing_handler(dongle, enable,
-					   XONE_DONGLE_PAIRING_TIMEOUT, false);
+					   XONE_DONGLE_PAIRING_TIMEOUT);
 }
 
 static void xone_dongle_pairing_timeout(struct work_struct *work)
@@ -404,7 +373,7 @@ static void xone_dongle_pairing_timeout(struct work_struct *work)
 	if (!dongle)
 		return;
 
-	err = xone_dongle_pairing_handler(dongle, false, 0, true);
+	err = xone_dongle_toggle_pairing(dongle, false);
 	if (err)
 		dev_err(dongle->mt.dev, "%s: disable pairing failed: %d\n",
 			__func__, err);
@@ -1594,28 +1563,13 @@ static void xone_dongle_fw_load(struct work_struct *work)
 		err = xone_mt76_load_firmware(mt, fw);
 		if (!err)
 			break;
-
-		/*
-		 * Disconnect, suspend and reset stop the load and then wait
-		 * for this work to finish: don't retry once it is stopped.
-		 * Check both before and after the sleep.
-		 */
-		if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING)
-			break;
-
 		ssleep(1);
-
-		if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING)
-			break;
 	}
 	release_firmware(fw);
 	if (err) {
-		/* as above, keep STOP_LOADING so that resume can retry */
-		if (cmpxchg(&dongle->fw_state, XONE_DONGLE_FW_STATE_PENDING,
-			    XONE_DONGLE_FW_STATE_ERROR) ==
-		    XONE_DONGLE_FW_STATE_PENDING)
-			dev_err(mt->dev, "%s: load firmware failed: %d\n",
-				__func__, err);
+		dongle->fw_state = XONE_DONGLE_FW_STATE_ERROR;
+		dev_err(mt->dev, "%s: load firmware failed: %d\n",
+			__func__, err);
 		return;
 	}
 
@@ -1881,11 +1835,10 @@ static int xone_dongle_suspend(struct usb_interface *intf, pm_message_t message)
 
 	/*
 	 * Don't let a firmware load run on while the device is suspended.
-	 * Stop it if it is still requesting the firmware file, or before it
-	 * retries a failed attempt to load it into the chip: resume starts
-	 * it over. An attempt in progress can't be stopped, so wait for the
-	 * work to finish (after a successful attempt it goes on to bring up
-	 * the radio and enable pairing) and suspend the radio as usual.
+	 * Stop it if it is still requesting the firmware file: nothing has
+	 * touched the chip then, and resume starts it over. Past that point
+	 * it can't be stopped, so wait for it to finish (it still enables
+	 * pairing after setting READY) and suspend the radio as usual.
 	 */
 	cmpxchg(&dongle->fw_state, XONE_DONGLE_FW_STATE_PENDING,
 		XONE_DONGLE_FW_STATE_STOP_LOADING);
@@ -1918,7 +1871,7 @@ static int xone_dongle_resume(struct usb_interface *intf)
 	struct urb *urb;
 	int err;
 
-	/* suspend stopped the firmware load: start it over */
+	/* suspend stopped the firmware load before it touched the chip */
 	if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING) {
 		pr_debug("%s: Restarting firmware load", __func__);
 		dongle->fw_state = XONE_DONGLE_FW_STATE_PENDING;

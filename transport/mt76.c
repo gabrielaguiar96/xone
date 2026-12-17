@@ -640,29 +640,6 @@ static void xone_mt76_quiesce(struct xone_mt76 *mt)
 		dev_dbg(mt->dev, "%s: read out %d bytes\n", __func__, len);
 }
 
-/*
- * Wait for about @ms, keeping the USB link busy by sleeping only 10-20 ms
- * between register reads.
- *
- * After the chip has been re-enumerated without losing power (warm reboot,
- * USB reset), it can drop off the bus on the first access after an idle gap
- * of a few hundred milliseconds when USB 2.0 hardware LPM is enabled. Gaps
- * of 10-20 ms are fine. A plain msleep(500) in xone_mt76_load_firmware()
- * made the adapter disconnect and probe again, in a loop.
- *
- * The value read is ignored: the callers only need the time to pass.
- */
-static void xone_mt76_wait_keepalive(struct xone_mt76 *mt, unsigned int ms)
-{
-	unsigned long end = jiffies + msecs_to_jiffies(ms);
-
-	while (time_before(jiffies, end) &&
-	       mt->udev->state != USB_STATE_NOTATTACHED) {
-		xone_mt76_read_register(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG);
-		usleep_range(10000, 20000);
-	}
-}
-
 int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
 {
 	u32 val;
@@ -711,10 +688,9 @@ int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
 	 * kernel considers gone and fails with -ENODEV.
 	 *
 	 * Wait long enough for the disconnect/reconnect cycle to complete so
-	 * the poll reflects the true post-startup state of the device. Keep
-	 * the link busy meanwhile: see xone_mt76_wait_keepalive().
+	 * the poll reflects the true post-startup state of the device.
 	 */
-	xone_mt76_wait_keepalive(mt, 500);
+	msleep(500);
 
 	if (!xone_mt76_poll(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG, 0x01, 0x01))
 		err = -ETIMEDOUT;
@@ -811,7 +787,6 @@ static int xone_mt76_evaluate_channels(struct xone_mt76 *mt)
 	int i, err, pow = 0;
 
 	mt->channel = NULL;
-	mt->home_channel = NULL;
 
 	memcpy(mt->channels, xone_mt76_channels, sizeof(xone_mt76_channels));
 
@@ -877,7 +852,6 @@ static int xone_mt76_init_channels(struct xone_mt76 *mt)
 		return err;
 
 	mt->channel->scan = false;
-	mt->home_channel = mt->channel;
 
 	err = xone_mt76_switch_channel(mt, mt->channel);
 	if (err)
