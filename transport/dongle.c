@@ -458,6 +458,13 @@ static ssize_t pairing_store(struct device *dev, struct device_attribute *attr,
 	bool enable;
 	int err;
 
+	/*
+	 * Not while the firmware work is still talking to the chip: register
+	 * accesses share mt->control_data, and the radio isn't set up yet.
+	 */
+	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
+		return -ENODEV;
+
 	err = kstrtobool(buf, &enable);
 	if (err)
 		return err;
