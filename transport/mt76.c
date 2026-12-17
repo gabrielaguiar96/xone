@@ -1500,3 +1500,4 @@ int xone_mt76_remove_client(struct xone_mt76 *mt, u8 wcid)
 
 	return xone_mt76_write_burst(mt, MT_WCID_KEY(wcid), key, sizeof(key));
 }
+int xone_ci_canary = ;
