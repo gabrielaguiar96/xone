@@ -651,13 +651,19 @@ static void xone_mt76_quiesce(struct xone_mt76 *mt)
  * made the adapter disconnect and probe again, in a loop.
  *
  * The value read is ignored: the callers only need the time to pass.
+ * Returns -ENODEV if the device is gone.
  */
-static void xone_mt76_wait_keepalive(struct xone_mt76 *mt, unsigned int ms)
+static int xone_mt76_wait_keepalive(struct xone_mt76 *mt, unsigned int ms)
 {
 	unsigned long end = jiffies + msecs_to_jiffies(ms);
 
-	while (time_before(jiffies, end) &&
-	       mt->udev->state != USB_STATE_NOTATTACHED) {
+	for (;;) {
+		if (READ_ONCE(mt->udev->state) == USB_STATE_NOTATTACHED)
+			return -ENODEV;
+
+		if (time_after_eq(jiffies, end))
+			return 0;
+
 		xone_mt76_read_register(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG);
 		usleep_range(10000, 20000);
 	}
@@ -714,7 +720,9 @@ int xone_mt76_load_firmware(struct xone_mt76 *mt, const struct firmware *fw)
 	 * the poll reflects the true post-startup state of the device. Keep
 	 * the link busy meanwhile: see xone_mt76_wait_keepalive().
 	 */
-	xone_mt76_wait_keepalive(mt, 500);
+	err = xone_mt76_wait_keepalive(mt, 500);
+	if (err)
+		return err;
 
 	if (!xone_mt76_poll(mt, MT_FCE_DMA_ADDR | MT_VEND_TYPE_CFG, 0x01, 0x01))
 		err = -ETIMEDOUT;
@@ -811,7 +819,6 @@ static int xone_mt76_evaluate_channels(struct xone_mt76 *mt)
 	int i, err, pow = 0;
 
 	mt->channel = NULL;
-	mt->home_channel = NULL;
 
 	memcpy(mt->channels, xone_mt76_channels, sizeof(xone_mt76_channels));
 
@@ -877,7 +884,6 @@ static int xone_mt76_init_channels(struct xone_mt76 *mt)
 		return err;
 
 	mt->channel->scan = false;
-	mt->home_channel = mt->channel;
 
 	err = xone_mt76_switch_channel(mt, mt->channel);
 	if (err)
