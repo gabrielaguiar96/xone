@@ -1616,6 +1616,7 @@ static void xone_dongle_fw_load(struct work_struct *work)
 	int err;
 	u16 fw_product = dongle->product;
 	const char *step = "init URBs";
+	bool stopped;
 
 	/* until the radio is up, see xone_dongle_handle_association() */
 	xone_dongle_ignore_associations(dongle);
@@ -1710,13 +1711,25 @@ static void xone_dongle_fw_load(struct work_struct *work)
 		usb_enable_autosuspend(dongle->mt.udev);
 	}
 
+	stopped = xone_dongle_fw_load_stopped(dongle);
 	dongle->fw_state = XONE_DONGLE_FW_STATE_READY;
 
 	/*
 	 * Pairing stays disabled. Already-paired controllers can still
 	 * connect: their association requests are addressed to the adapter,
 	 * and the more restrictive RX filter lets those through.
+	 *
+	 * That was only checked on newer adapters. The first-generation one
+	 * enables pairing for a while, like in 0.5.8, unless the load was
+	 * stopped in the meantime.
 	 */
+	if (dongle->product == XONE_DONGLE_PID_GEN1 && !stopped) {
+		err = xone_dongle_toggle_pairing(dongle, true);
+		if (err)
+			dev_err(mt->dev, "%s: enable pairing failed: %d\n",
+				__func__, err);
+	}
+
 	xone_dongle_restart_handshake_check(dongle);
 	return;
 
@@ -1814,6 +1827,8 @@ static int xone_dongle_power_off_client(struct xone_dongle *dongle, int index,
 
 static int xone_dongle_power_off_clients(struct xone_dongle *dongle)
 {
+	int pairing_err, err = 0;
+
 	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
 		return 0;
 
@@ -1824,9 +1839,11 @@ static int xone_dongle_power_off_clients(struct xone_dongle *dongle)
 	if (!wait_event_timeout(dongle->disconnect_wait,
 				!atomic_read(&dongle->client_count),
 				XONE_DONGLE_PWR_OFF_TIMEOUT))
-		return -ETIMEDOUT;
+		err = -ETIMEDOUT;
 
-	return xone_dongle_toggle_pairing(dongle, false);
+	pairing_err = xone_dongle_toggle_pairing(dongle, false);
+
+	return err ? err : pairing_err;
 }
 
 static void xone_dongle_destroy(struct xone_dongle *dongle)
@@ -1942,6 +1959,11 @@ static void xone_dongle_disconnect(struct usb_interface *intf)
 	int err;
 
 	device_remove_groups(&intf->dev, xone_dongle_groups);
+
+	/* it enables pairing, which has to be disabled in the chip below */
+	cmpxchg(&dongle->fw_state, XONE_DONGLE_FW_STATE_PENDING,
+		XONE_DONGLE_FW_STATE_STOP_LOADING);
+	cancel_work_sync(&dongle->load_fw_work);
 
 	/*
 	 * If the dongle was unplugged, the clients can't be told to power off,
