@@ -1587,6 +1587,7 @@ static void xone_dongle_fw_load(struct work_struct *work)
 	char fwname[21];
 	int err;
 	u16 fw_product = dongle->product;
+	bool stopped;
 
 	/* until the radio is up, see xone_dongle_handle_association() */
 	xone_dongle_ignore_associations(dongle);
@@ -1697,13 +1698,25 @@ static void xone_dongle_fw_load(struct work_struct *work)
 		usb_enable_autosuspend(dongle->mt.udev);
 	}
 
+	stopped = xone_dongle_fw_load_stopped(dongle);
 	dongle->fw_state = XONE_DONGLE_FW_STATE_READY;
 
 	/*
 	 * Pairing stays disabled. Already-paired controllers can still
 	 * connect: their association requests are addressed to the adapter,
 	 * and the more restrictive RX filter lets those through.
+	 *
+	 * That was only checked on newer adapters. The first-generation one
+	 * enables pairing for a while, like in 0.5.8, unless the driver is
+	 * being unbound: nothing would disable it in the chip again.
 	 */
+	if (dongle->product == XONE_DONGLE_PID_GEN1 && !stopped) {
+		err = xone_dongle_toggle_pairing(dongle, true);
+		if (err)
+			dev_err(mt->dev, "%s: enable pairing failed: %d\n",
+				__func__, err);
+	}
+
 	xone_dongle_restart_handshake_check(dongle);
 	return;
 
