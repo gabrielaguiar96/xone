@@ -149,6 +149,8 @@ struct xone_dongle {
 	struct work_struct load_fw_work;
 
 	enum xone_dongle_fw_state fw_state;
+	/* powering off, so don't load the firmware anymore */
+	bool shutdown;
 	u16 vendor;
 	u16 product;
 };
@@ -1684,12 +1686,15 @@ static void xone_dongle_fw_load(struct work_struct *work)
 
 	for (int i = 0; i < 3; i++) {
 		err = xone_mt76_init_radio(mt);
-		if (!err || i == 2 ||
+		if (!err || i == 2 || xone_dongle_fw_load_stopped(dongle) ||
 		    dongle->mt.udev->state == USB_STATE_NOTATTACHED)
 			break;
 		dev_dbg(mt->dev, "%s: init radio failed: %d, retrying (%d/2)\n",
 			__func__, err, i + 1);
 		msleep(500);
+
+		if (xone_dongle_fw_load_stopped(dongle))
+			break;
 	}
 	if (err) {
 		step = "init radio";
@@ -1788,7 +1793,9 @@ static int xone_dongle_init(struct xone_dongle *dongle)
 	dongle->suspended = false;
 	dongle->autosuspended = false;
 
-	schedule_work(&dongle->load_fw_work);
+	if (!dongle->shutdown)
+		schedule_work(&dongle->load_fw_work);
+
 	return 0;
 }
 
@@ -2085,7 +2092,8 @@ static int xone_dongle_resume(struct usb_interface *intf)
 	int err;
 
 	/* suspend stopped the firmware load: start it over */
-	if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING) {
+	if (dongle->fw_state == XONE_DONGLE_FW_STATE_STOP_LOADING &&
+	    !dongle->shutdown) {
 		pr_debug("%s: Restarting firmware load", __func__);
 		dongle->fw_state = XONE_DONGLE_FW_STATE_PENDING;
 		schedule_work(&dongle->load_fw_work);
@@ -2143,6 +2151,41 @@ out:
 	return 0;
 }
 
+/*
+ * Many boards keep the USB ports powered while they're off. The firmware would
+ * go on without the driver, and controllers would try to connect to it until
+ * the next boot. Unlike suspend, this doesn't enable wake-on-wireless, as
+ * nothing should turn the computer on.
+ */
+static void xone_dongle_stop_radio(struct xone_dongle *dongle)
+{
+	int err;
+
+	/*
+	 * Autosuspend has enabled wake-on-wireless, and the chip can't be
+	 * reached until it's resumed. Keep it awake from now on. Not under
+	 * pairing_lock, see xone_dongle_pairing_handler().
+	 */
+	err = usb_autopm_get_interface(to_usb_interface(dongle->mt.dev));
+	if (err)
+		goto err_log;
+
+	/*
+	 * Pairing can still be enabled, e.g. if a client didn't power off in
+	 * time. Don't let the channel scan go on.
+	 */
+	mutex_lock(&dongle->pairing_lock);
+	WRITE_ONCE(dongle->fw_state, XONE_DONGLE_FW_STATE_STOP_LOADING);
+	dongle->pairing = false;
+	err = xone_mt76_stop_radio(&dongle->mt);
+	mutex_unlock(&dongle->pairing_lock);
+	if (!err)
+		return;
+
+err_log:
+	dev_err(dongle->mt.dev, "%s: stop radio failed: %d\n", __func__, err);
+}
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 static void xone_dongle_shutdown(struct device *dev)
 {
@@ -2154,24 +2197,22 @@ static void xone_dongle_shutdown(struct usb_interface *intf)
 	struct xone_dongle *dongle = usb_get_intfdata(intf);
 	int err;
 
-	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
-		WRITE_ONCE(dongle->fw_state, XONE_DONGLE_FW_STATE_STOP_LOADING);
+	/* like in xone_dongle_suspend(), but resume must not start it over */
+	dongle->shutdown = true;
+	cmpxchg(&dongle->fw_state, XONE_DONGLE_FW_STATE_PENDING,
+		XONE_DONGLE_FW_STATE_STOP_LOADING);
 
 	if (system_state == SYSTEM_RESTART)
 		return;
+
+	cancel_work_sync(&dongle->load_fw_work);
 
 	err = xone_dongle_power_off_clients(dongle);
 	if (err)
 		dev_err(dongle->mt.dev, "%s: power off failed: %d\n",
 			__func__, err);
 
-	/*
-	 * Boards that keep VBUS in S5 leave the radio up until the next boot's
-	 * warm reset, and a pad connecting meanwhile wedges the dongle (#227).
-	 * No WoW as in suspend: nothing should wake the box from off.
-	 */
-	if (dongle->fw_state == XONE_DONGLE_FW_STATE_READY)
-		xone_mt76_stop_radio(&dongle->mt);
+	xone_dongle_stop_radio(dongle);
 }
 
 static int xone_dongle_pre_reset(struct usb_interface *intf)

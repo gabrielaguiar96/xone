@@ -1436,9 +1436,20 @@ int xone_mt76_suspend_radio(struct xone_mt76 *mt, bool system)
 	return 0;
 }
 
-void xone_mt76_stop_radio(struct xone_mt76 *mt)
+int xone_mt76_stop_radio(struct xone_mt76 *mt)
 {
-	xone_mt76_write_register(mt, MT_MAC_SYS_CTRL, 0);
+	int err = 0, mac_err;
+
+	/*
+	 * It's still enabled if resuming from an autosuspend failed. There's no
+	 * channel, which the command needs, if the radio was never set up.
+	 */
+	if (mt->channel)
+		err = xone_mt76_set_wow_enable(mt, false);
+
+	mac_err = xone_mt76_write_register(mt, MT_MAC_SYS_CTRL, 0);
+
+	return mac_err ?: err;
 }
 
 int xone_mt76_resume_radio(struct xone_mt76 *mt, bool recalibrate)
