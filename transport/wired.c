@@ -496,7 +496,10 @@ static int xone_wired_probe(struct usb_interface *intf,
 
 	/* newer devices require a reset after system sleep */
 	/* GameSir dongles re-enumerate on reset, which makes probing loop forever */
-	if (le16_to_cpu(wired->udev->descriptor.idVendor) != 0x3537)
+	/* TEST: not the Flydigi Vader 5S either */
+	if (le16_to_cpu(wired->udev->descriptor.idVendor) != 0x3537 &&
+	    (le16_to_cpu(wired->udev->descriptor.idVendor) != 0x37d7 ||
+	     le16_to_cpu(wired->udev->descriptor.idProduct) != 0x2801))
 		usb_reset_device(wired->udev);
 
 	err = xone_wired_init_data_port(wired, intf);
@@ -583,6 +586,7 @@ static const struct usb_device_id xone_wired_id_table[] = {
 	{ XONE_WIRED_VENDOR(0x413d) }, /* BIGBIG WON */
 	{ XONE_WIRED_VENDOR(0x046d) }, /* Logitech Astro */
 	{ XONE_WIRED_VENDOR(0x0079) }, /* EasySMX */
+	{ XONE_WIRED_VENDOR(0x37d7) }, /* Flydigi */
 	{ XONE_WIRED_VENDOR(0x1038) }, /* SteelSeries ApS */
 	{ XONE_WIRED_VENDOR(0x1b1c) }, /* Corsair */
 	{ },

@@ -176,6 +176,7 @@ struct gip_gamepad {
 	struct gip_client *client;
 	struct gip_battery battery;
 	struct gip_auth auth;
+	bool auth_skipped;
 	struct gip_led led;
 	struct gip_input input;
 
@@ -540,10 +541,19 @@ static int gip_gamepad_op_authenticate(struct gip_client *client,
 				       void *data, u32 len)
 {
 	struct gip_gamepad *gamepad = dev_get_drvdata(&client->dev);
+	int err;
 
 	/* authentication was skipped */
-	if (!gamepad->auth.client)
+	if (!gamepad->auth.client || gamepad->auth_skipped)
 		return 0;
+
+	/* TEST: the Flydigi Vader 5S answers with a single zero */
+	if (len == 1 && !*(u8 *)data && !client->adapter->ops->set_encryption_key) {
+		err = gip_auth_send_complete(client);
+		dev_info(&client->dev, "short authentication reply: %d\n", err);
+		gamepad->auth_skipped = !err;
+		return err;
+	}
 
 	return gip_auth_process_pkt(&gamepad->auth, data, len);
 }
@@ -787,6 +797,8 @@ static int gip_gamepad_probe(struct gip_client *client)
 	 * Last, because the answer is dropped until probe has returned. The
 	 * gamepad doesn't send it again, and disconnects a few seconds later.
 	 */
+	dev_info(&client->dev, "authentication opt-out: %d\n",
+		 gip_gamepad_skip_auth(client));
 	if (gip_gamepad_skip_auth(client))
 		err = gip_auth_send_complete(client);
 	else
