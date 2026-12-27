@@ -1441,6 +1441,10 @@ static int gip_handle_pkt_authenticate(struct gip_client *client,
 {
 	int err = 0;
 
+	/* TEST: show how the authentication goes */
+	gip_dbg(client, "%s: length=%u, data=%*ph\n", __func__, len,
+		min_t(int, len, 16), data);
+
 	if (down_trylock(&client->drv_lock))
 		return gip_drop_busy_pkt(client, __func__);
 
