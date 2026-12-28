@@ -631,12 +631,12 @@ static void gip_gamepad_start_handshake(struct work_struct *work)
 	                                           struct gip_gamepad, state_work);
   if(gamepad->state == GIP_GP_HANDSHAKE)
   {
-    gamepad->state = GIP_GP_AUTHENTICATING;
     int err = gip_auth_start_handshake(&gamepad->auth, gamepad->client);
     if (err) {
       dev_err(&gamepad->client->dev, "%s: gamepad handshake failed err=%d.\n", __func__, err);
       return;
     }
+    gamepad->state = GIP_GP_AUTHENTICATING;
   }
   else if(gamepad->state == GIP_GP_AUTHENTICATING)
   {

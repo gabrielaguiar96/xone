@@ -32,7 +32,7 @@
 #define GIP_HS_MAX_RETRIES 6
 #define GIP_HS_CONFIG_DELAY msecs_to_jiffies(10)
 #define GIP_HS_POWER_ON_DELAY msecs_to_jiffies(250)
-#define GIP_HS_START_DELAY_MS msecs_to_jiffies(500)
+#define GIP_HS_START_DELAY_MS 500
 #define GIP_HS_AUTH_DELAY msecs_to_jiffies(50)
 
 static struct gip_vidpid GIP_HS_CHECK_AUTH_IDS[] = {
@@ -594,6 +594,10 @@ static int gip_headset_op_authenticate(struct gip_client *client,
 				       void *data, u32 len)
 {
 	struct gip_headset *headset = dev_get_drvdata(&client->dev);
+
+  /* if auth delay is already busy, return EBUSY*/
+  if (headset->auth_pkt)
+    return -EBUSY;
 
 	headset->auth_pkt = kzalloc(len, GFP_ATOMIC);
 	if (!headset->auth_pkt)
