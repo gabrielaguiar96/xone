@@ -523,31 +523,38 @@ static int gip_gamepad_init_input(struct gip_gamepad *gamepad)
 	input_set_abs_params(dev, ABS_HAT0X, -1, 1, 0, 0);
 	input_set_abs_params(dev, ABS_HAT0Y, -1, 1, 0, 0);
 
-/*	err = gip_gamepad_init_rumble(gamepad);
+	err = gip_gamepad_init_rumble(gamepad);
 	if (err) {
 		dev_err(&gamepad->client->dev, "%s: init rumble failed: %d\n",
 			__func__, err);
 		goto err_delete_timer;
 	}
-*/
+
 	err = input_register_device(dev);
 	if (err) {
 		dev_err(&gamepad->client->dev, "%s: register failed: %d\n",
 			__func__, err);
-/*		goto err_delete_timer;*/
-    return err;
+		goto err_delete_timer;
 	}
 
 	return 0;
-/*
+
 err_delete_timer:
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6,15,0)
 	del_timer_sync(&gamepad->rumble.timer);
 #else
 	timer_delete_sync(&gamepad->rumble.timer);
 #endif
-	return err;*/
+	return err;
 }
+
+/* not over the dongle: it needs the encryption key */
+static bool gip_gamepad_skip_auth(struct gip_client *client)
+{
+	return !client->adapter->ops->set_encryption_key &&
+	       gip_has_interface(client, &gip_gamepad_guid_auth_opt_out);
+}
+
 
 static int gip_gamepad_op_battery(struct gip_client *client,
 				  enum gip_battery_type type,
@@ -560,8 +567,16 @@ static int gip_gamepad_op_battery(struct gip_client *client,
   // handle pdp gamepad that need delayed authentication
   if (gamepad->state == GIP_GP_HANDSHAKE)
   {
-  	dev_dbg(&gamepad->client->dev, "%s: before handshake (delayed).\n", __func__);
-    schedule_delayed_work(&gamepad->state_work, GIP_GP_AUTH_DELAY);
+    // honor skip auth interface
+    if (gip_gamepad_skip_auth(client))
+    {
+      int ierr = gip_auth_send_complete(client);
+      if (ierr)
+        return  ierr;
+      gamepad->state = GIP_GP_READY;
+    }
+    else
+      schedule_delayed_work(&gamepad->state_work, GIP_GP_AUTH_DELAY);
   }
   
 	return 0;
@@ -572,6 +587,14 @@ static int gip_gamepad_op_authenticate(struct gip_client *client,
 {
 	struct gip_gamepad *gamepad = dev_get_drvdata(&client->dev);
 
+	/* authentication was skipped */
+	if (!gamepad->auth.client)
+  {
+    // should we skip right passed to ready state
+    // instead of just dropping the packet ?
+		return 0;
+  }
+
 	gamepad->auth_pkt = kzalloc(len, GFP_ATOMIC);
 	if (!gamepad->auth_pkt)
 		return -ENOMEM;
@@ -581,11 +604,6 @@ static int gip_gamepad_op_authenticate(struct gip_client *client,
   schedule_delayed_work(&gamepad->state_work, GIP_GP_AUTH_DELAY);
 
   return 0;
-	/* authentication was skipped */
-	if (!gamepad->auth.client)
-		return 0;
-
-	return gip_auth_process_pkt(&gamepad->auth, data, len);
 }
 
 static int gip_gamepad_op_guide_button(struct gip_client *client, bool down)
@@ -603,23 +621,7 @@ static int gip_gamepad_op_guide_button(struct gip_client *client, bool down)
 static int gip_gamepad_op_authenticated(struct gip_client *client)
 {
   struct gip_gamepad *gamepad = dev_get_drvdata(&client->dev);
-  /*
-	int err = gip_gamepad_init_input(gamepad);
-	if (err)
-		return err;
-  */
   gamepad->state = GIP_GP_READY;
-	int err = gip_gamepad_init_rumble(gamepad);
-	if (err) {
-		dev_err(&gamepad->client->dev, "%s: init rumble failed: %d\n",
-			__func__, err);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6,15,0)
-    del_timer_sync(&gamepad->rumble.timer);
-#else
-    timer_delete_sync(&gamepad->rumble.timer);
-#endif
-		return err;
-	}
 	return 0;
 }
 
@@ -809,6 +811,10 @@ static void gip_gamepad_remove(struct gip_client *client)
 	unsigned long flags;
 
 	cancel_delayed_work_sync(&gamepad->idle.work);
+	cancel_delayed_work_sync(&gamepad->state_work);
+  /* free delayed auth packet if there was a pending operation */
+  kfree(gamepad->auth_pkt);
+  gamepad->auth_pkt = NULL;
 
 	/* unregistering the input device later stops effects still playing */
 	spin_lock_irqsave(&gamepad->rumble.lock, flags);
@@ -820,13 +826,6 @@ static void gip_gamepad_remove(struct gip_client *client)
 #else
 	timer_delete_sync(&gamepad->rumble.timer);
 #endif
-}
-
-/* not over the dongle: it needs the encryption key */
-static bool gip_gamepad_skip_auth(struct gip_client *client)
-{
-	return !client->adapter->ops->set_encryption_key &&
-	       gip_has_interface(client, &gip_gamepad_guid_auth_opt_out);
 }
 
 static int gip_gamepad_probe(struct gip_client *client)
@@ -870,17 +869,9 @@ static int gip_gamepad_probe(struct gip_client *client)
 	if (err)
 		return err;
 
-  dev_dbg(&gamepad->client->dev, "%s: before gip_init_input.\n", __func__);
 	err = gip_init_input(&gamepad->input, client, GIP_GP_NAME);
 	if (err)
 		return err;
-
-/*  dev_dbg(&gamepad->client->dev, "%s: before handshake.\n", __func__);
-	err = gip_auth_start_handshake(&gamepad->auth, gamepad->client);
-	if (err) {
-		dev_dbg(&gamepad->client->dev, "%s: gamepad handshake failed err=%d.\n", __func__, err);
-		return err;
-	}*/
 
 	err = gip_gamepad_init_input(gamepad);
 	if (err)
@@ -888,26 +879,6 @@ static int gip_gamepad_probe(struct gip_client *client)
   
 	dev_set_drvdata(&client->dev, gamepad);
 	gip_gamepad_idle_touch(gamepad);
-
-	return 0;
-}
-
-static void gip_gamepad_remove(struct gip_client *client)
-{
-	struct gip_gamepad *gamepad = dev_get_drvdata(&client->dev);
-  cancel_delayed_work_sync(&gamepad->state_work);
-	/*
-	 * Last, because the answer is dropped until probe has returned. The
-	 * gamepad doesn't send it again, and disconnects a few seconds later.
-	 */
-	if (gip_gamepad_skip_auth(client))
-		err = gip_auth_send_complete(client);
-	else
-		err = gip_auth_start_handshake(&gamepad->auth, client);
-	if (err) {
-		gip_gamepad_remove(client);
-		return err;
-	}
 
 	return 0;
 }

@@ -1222,9 +1222,6 @@ static int gip_continue_chunks(struct gip_client *client,
 	struct gip_chunk_buffer *buf = client->chunk_buf_in;
 	struct gip_header hdr;
 
-	if (len != sizeof(*pkt))
-		return -EINVAL;
-
 	if (!buf) {
     gip_dbg(client, "%s:     cmd=0x%02x, len=0x%04x ACME(dev)\n",
       __func__, pkt->command, le16_to_cpu(pkt->length));

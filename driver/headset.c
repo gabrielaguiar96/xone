@@ -32,7 +32,7 @@
 #define GIP_HS_MAX_RETRIES 6
 #define GIP_HS_CONFIG_DELAY msecs_to_jiffies(10)
 #define GIP_HS_POWER_ON_DELAY msecs_to_jiffies(250)
-#define GIP_HS_START_DELAY msecs_to_jiffies(500)
+#define GIP_HS_START_DELAY_MS msecs_to_jiffies(500)
 #define GIP_HS_AUTH_DELAY msecs_to_jiffies(50)
 
 static struct gip_vidpid GIP_HS_CHECK_AUTH_IDS[] = {
@@ -464,7 +464,7 @@ static void gip_headset_config(struct work_struct *work)
 static void gip_headset_op_auth_delayed(struct work_struct *work)
 {
 	struct gip_headset *headset = container_of(
-		to_delayed_work(work), typeof(*headset), work_power_on);
+		to_delayed_work(work), typeof(*headset), work_auth_delay);
 	struct gip_client *client = headset->client;
 	const struct device *dev = &client->adapter->dev;
 
@@ -746,6 +746,9 @@ static void gip_headset_remove(struct gip_client *client)
 	cancel_delayed_work_sync(&headset->work_config);
 	cancel_delayed_work_sync(&headset->work_power_on);
 	cancel_delayed_work_sync(&headset->work_auth_delay);
+  /* free delayed auth packet if there was a pending operation */
+  kfree(headset->auth_pkt);
+  headset->auth_pkt = NULL;
 	/* queues work_register, which starts the audio timer */
 	hrtimer_cancel(&headset->start_audio_timer);
 	cancel_work_sync(&headset->work_register);
