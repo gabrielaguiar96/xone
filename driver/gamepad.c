@@ -186,8 +186,6 @@ struct gip_gamepad {
 	struct gip_input input;
 
   u8 state;
-  void *auth_pkt;
-  u32 auth_pkt_sz;
 
 	bool supports_share;
 	bool supports_dli;
@@ -195,7 +193,13 @@ struct gip_gamepad {
 
 	struct gip_gamepad_rumble rumble;
 
-  struct delayed_work state_work;
+  struct {
+    struct delayed_work hs_work;
+    struct delayed_work dp_work;
+    void *auth_pkt;
+    u32 auth_pkt_sz;
+  } authw;
+
 	struct {
 		struct delayed_work work;
 		struct gip_gamepad_pkt_input ref;
@@ -576,7 +580,7 @@ static int gip_gamepad_op_battery(struct gip_client *client,
       gamepad->state = GIP_GP_READY;
     }
     else
-      schedule_delayed_work(&gamepad->state_work, GIP_GP_AUTH_DELAY);
+      schedule_delayed_work(&gamepad->authw.hs_work, GIP_GP_AUTH_DELAY);
   }
   
 	return 0;
@@ -595,13 +599,17 @@ static int gip_gamepad_op_authenticate(struct gip_client *client,
 		return 0;
   }
 
-	gamepad->auth_pkt = kzalloc(len, GFP_ATOMIC);
-	if (!gamepad->auth_pkt)
+  /* if auth delay is already busy, return EBUSY*/
+  if (gamepad->authw.auth_pkt)
+    return -EBUSY;
+
+	gamepad->authw.auth_pkt = kzalloc(len, GFP_ATOMIC);
+	if (!gamepad->authw.auth_pkt)
 		return -ENOMEM;
 
-  memcpy(gamepad->auth_pkt, data, len);
-  gamepad->auth_pkt_sz = len;
-  schedule_delayed_work(&gamepad->state_work, GIP_GP_AUTH_DELAY);
+  memcpy(gamepad->authw.auth_pkt, data, len);
+  gamepad->authw.auth_pkt_sz = len;
+  schedule_delayed_work(&gamepad->authw.dp_work, GIP_GP_AUTH_DELAY);
 
   return 0;
 }
@@ -625,40 +633,42 @@ static int gip_gamepad_op_authenticated(struct gip_client *client)
 	return 0;
 }
 
+static void gip_gamepad_delay_auth_packet(struct work_struct *work)
+{
+	struct gip_gamepad *gamepad = container_of(to_delayed_work(work),
+						   typeof(*gamepad),
+	             authw.dp_work);
+  if (!gamepad->authw.auth_pkt)
+  {
+    dev_err(&gamepad->client->dev, "%s: gamepad delayed auth msg has no buffer allocated.\n",
+            __func__);
+    return;
+  }
+
+  int err = gip_auth_process_pkt(&gamepad->auth, gamepad->authw.auth_pkt, gamepad->authw.auth_pkt_sz);
+  if (err)
+  {
+    dev_err(&gamepad->client->dev, "%s: gamepad auth command failed err=%d.\n", __func__, err);
+  }
+
+  kfree(gamepad->authw.auth_pkt);
+  gamepad->authw.auth_pkt = NULL;
+  gamepad->authw.auth_pkt_sz = 0;
+
+  return;
+}
+
 static void gip_gamepad_start_handshake(struct work_struct *work)
 {
 	struct gip_gamepad *gamepad = container_of(to_delayed_work(work),
-	                                           struct gip_gamepad, state_work);
-  if(gamepad->state == GIP_GP_HANDSHAKE)
-  {
-    int err = gip_auth_start_handshake(&gamepad->auth, gamepad->client);
-    if (err) {
-      dev_err(&gamepad->client->dev, "%s: gamepad handshake failed err=%d.\n", __func__, err);
-      return;
-    }
-    gamepad->state = GIP_GP_AUTHENTICATING;
-  }
-  else if(gamepad->state == GIP_GP_AUTHENTICATING)
-  {
-    if (!gamepad->auth_pkt)
-    {
-      dev_err(&gamepad->client->dev, "%s: gamepad delayed auth msg has no buffer allocated.\n",
-              __func__);
-      return;
-    }
-
-    int err = gip_auth_process_pkt(&gamepad->auth, gamepad->auth_pkt, gamepad->auth_pkt_sz);
-    if (err)
-    {
-      dev_err(&gamepad->client->dev, "%s: gamepad auth command failed err=%d.\n", __func__, err);
-    }
-
-    kfree(gamepad->auth_pkt);
-    gamepad->auth_pkt = NULL;
-    gamepad->auth_pkt_sz = 0;
-
+						   typeof(*gamepad),
+	             authw.hs_work);
+  int err = gip_auth_start_handshake(&gamepad->auth, gamepad->client);
+  if (err) {
+    dev_err(&gamepad->client->dev, "%s: gamepad handshake failed err=%d.\n", __func__, err);
     return;
   }
+  gamepad->state = GIP_GP_AUTHENTICATING;
 }
 
 static int gip_gamepad_op_firmware(struct gip_client *client, void *data,
@@ -811,10 +821,11 @@ static void gip_gamepad_remove(struct gip_client *client)
 	unsigned long flags;
 
 	cancel_delayed_work_sync(&gamepad->idle.work);
-	cancel_delayed_work_sync(&gamepad->state_work);
+	cancel_delayed_work_sync(&gamepad->authw.hs_work);
+	cancel_delayed_work_sync(&gamepad->authw.dp_work);
   /* free delayed auth packet if there was a pending operation */
-  kfree(gamepad->auth_pkt);
-  gamepad->auth_pkt = NULL;
+  kfree(gamepad->authw.auth_pkt);
+  gamepad->authw.auth_pkt = NULL;
 
 	/* unregistering the input device later stops effects still playing */
 	spin_lock_irqsave(&gamepad->rumble.lock, flags);
@@ -838,7 +849,8 @@ static int gip_gamepad_probe(struct gip_client *client)
 		return -ENOMEM;
 
 
-  INIT_DELAYED_WORK(&gamepad->state_work, gip_gamepad_start_handshake);
+  INIT_DELAYED_WORK(&gamepad->authw.dp_work, gip_gamepad_delay_auth_packet);
+  INIT_DELAYED_WORK(&gamepad->authw.hs_work, gip_gamepad_start_handshake);
   gamepad->state = GIP_GP_HANDSHAKE;
 
 	gamepad->client = client;
