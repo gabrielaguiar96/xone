@@ -660,6 +660,13 @@ int gip_set_led_mode(struct gip_client *client,
 }
 EXPORT_SYMBOL_GPL(gip_set_led_mode);
 
+static bool gip_supports_command(struct gip_client *client, u8 command)
+{
+	struct gip_info_element *caps = client->capabilities_out;
+
+	return memchr(caps->data, command, caps->count);
+}
+
 int gip_send_get_serial_number(struct gip_client *client)
 {
 	struct gip_header hdr = {
@@ -670,6 +677,11 @@ int gip_send_get_serial_number(struct gip_client *client)
 	struct gip_pkt_get_serial_number pkt = {
 		.command = GIP_EXT_GET_SERIAL_NUMBER
 	};
+
+	if (!gip_supports_command(client, GIP_CMD_EXTENDED)) {
+		gip_dbg(client, "%s: not supported\n", __func__);
+		return -EOPNOTSUPP;
+	}
 
 	gip_dbg(client, "%s: sending get serial number packet", __func__);
 	return gip_send_pkt(client, &hdr, &pkt);
